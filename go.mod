@@ -1,6 +1,6 @@
 module github.com/boobachad/elearning
 
-go 1.26.0
+go 1.26.12
 
 require (
 	github.com/gabriel-vasile/mimetype v1.4.16
