@@ -63,25 +63,55 @@ var prohibitedArchiveMIMEs = map[string]bool{
 
 // Service manages portable S3 object storage via minio-go/v7 and file_objects metadata in PostgreSQL.
 type Service struct {
-	pool        *pgxpool.Pool
-	queries     *db.Queries
-	minioClient *minio.Client
-	bucket      string
+	pool          *pgxpool.Pool
+	queries       *db.Queries
+	minioClient   *minio.Client
+	presignClient *minio.Client
+	bucket        string
 }
 
 // NewService constructs a concrete storage Service over PostgreSQL and minio-go/v7.
 func NewService(pool *pgxpool.Pool, minioClient *minio.Client, bucket string) *Service {
 	return &Service{
-		pool:        pool,
-		queries:     db.New(pool),
-		minioClient: minioClient,
-		bucket:      strings.TrimSpace(bucket),
+		pool:          pool,
+		queries:       db.New(pool),
+		minioClient:   minioClient,
+		presignClient: minioClient,
+		bucket:        strings.TrimSpace(bucket),
 	}
+}
+
+// SetPresignClient configures a separate minio.Client for signing browser-facing presigned URLs
+// (for example when the server reaches S3 over container DNS while browsers reach a host-mapped port).
+func (s *Service) SetPresignClient(client *minio.Client) {
+	if client != nil {
+		s.presignClient = client
+	}
+}
+
+func (s *Service) presigner() *minio.Client {
+	if s.presignClient != nil {
+		return s.presignClient
+	}
+	return s.minioClient
 }
 
 // NewMinIOClient constructs a portable S3-compatible minio.Client strictly from Config.
 func NewMinIOClient(cfg config.Config) (*minio.Client, error) {
-	endpoint, useSSL, err := ParseS3Endpoint(cfg.S3Endpoint, cfg.S3UseSSL)
+	return newMinIOClient(cfg.S3Endpoint, cfg.S3UseSSL, cfg)
+}
+
+// NewMinIOPresignClient constructs a minio.Client targeting S3PublicEndpoint for browser-facing presigned URLs.
+func NewMinIOPresignClient(cfg config.Config) (*minio.Client, error) {
+	endpoint := cfg.S3PublicEndpoint
+	if strings.TrimSpace(endpoint) == "" {
+		endpoint = cfg.S3Endpoint
+	}
+	return newMinIOClient(endpoint, cfg.S3PublicUseSSL, cfg)
+}
+
+func newMinIOClient(rawEndpoint string, defaultUseSSL bool, cfg config.Config) (*minio.Client, error) {
+	endpoint, useSSL, err := ParseS3Endpoint(rawEndpoint, defaultUseSSL)
 	if err != nil {
 		return nil, err
 	}
@@ -340,7 +370,7 @@ func (s *Service) PresignUpload(ctx context.Context, actor auth.SessionPrincipal
 		return PresignUploadResult{}, err
 	}
 
-	presignedURL, err := s.minioClient.PresignedPutObject(ctx, s.bucket, objectKey, PresignTTL)
+	presignedURL, err := s.presigner().PresignedPutObject(ctx, s.bucket, objectKey, PresignTTL)
 	if err != nil {
 		if markErr := s.queries.MarkFileObjectFailed(ctx, pgUUID(fileID)); markErr != nil {
 			return PresignUploadResult{}, errors.Join(fmt.Errorf("presign put object: %w", err), fmt.Errorf("mark pending file failed: %w", markErr))
@@ -521,7 +551,7 @@ func (s *Service) PresignDownload(ctx context.Context, viewer auth.SessionPrinci
 		reqParams.Set("response-content-type", row.ContentType)
 	}
 
-	presignedURL, err := s.minioClient.PresignedGetObject(ctx, s.bucket, row.ObjectKey, PresignTTL, reqParams)
+	presignedURL, err := s.presigner().PresignedGetObject(ctx, s.bucket, row.ObjectKey, PresignTTL, reqParams)
 	if err != nil {
 		return PresignDownloadResult{}, fmt.Errorf("presign get object: %w", err)
 	}

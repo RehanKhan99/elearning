@@ -61,6 +61,13 @@ func run() error {
 		return fmt.Errorf("initialize s3 client: %w", err)
 	}
 	storageSvc := storage.NewService(pool, minioClient, cfg.S3Bucket)
+	if cfg.S3PublicEndpoint != cfg.S3Endpoint || cfg.S3PublicUseSSL != cfg.S3UseSSL {
+		presignClient, presignErr := storage.NewMinIOPresignClient(cfg)
+		if presignErr != nil {
+			return fmt.Errorf("initialize s3 presign client: %w", presignErr)
+		}
+		storageSvc.SetPresignClient(presignClient)
+	}
 	if err := storageSvc.EnsureBucket(ctx); err != nil {
 		return fmt.Errorf("ensure s3 bucket: %w", err)
 	}
@@ -81,8 +88,8 @@ func run() error {
 		WebFS:               web.DistFS,
 		Logger:              logger,
 		InstitutionLocation: cfg.InstitutionLocation,
-		S3Endpoint:          cfg.S3Endpoint,
-		S3UseSSL:            cfg.S3UseSSL,
+		S3Endpoint:          cfg.S3PublicEndpoint,
+		S3UseSSL:            cfg.S3PublicUseSSL,
 		AuthService: auth.NewService(pool, auth.Config{
 			GoogleClientID:      cfg.GoogleClientID,
 			SessionCookieSecure: cfg.SessionCookieSecure,

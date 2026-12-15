@@ -1,16 +1,23 @@
+[unix]
 set shell := ["bash", "-euo", "pipefail", "-c"]
+[windows]
+set shell := ["powershell.exe", "-NoLogo", "-Command"]
 
 default:
     @just --list
 
+# Install frontend dependencies from frozen lockfile
+web-install:
+    bun install --frozen-lockfile --cwd web
+
 # Regenerate all SQL, Go OpenAPI, and TypeScript OpenAPI artifacts
-gen:
+gen: web-install
     go tool sqlc generate
     go tool oapi-codegen -config internal/api/oapi-codegen.yaml -o internal/api/openapi.gen.go openapi.yaml
     bun run --cwd web openapi:gen
 
 # Verify read-only codegen parity, linters, type checks, builds, and real PG17 tests
-check:
+check: web-install
     bun run --cwd web openapi:check
     bun run --cwd web lint
     bun run --cwd web typecheck
@@ -31,8 +38,12 @@ dev-deps:
 dev-deps-down:
     docker compose down
 
+# Wipe local PostgreSQL 17 and SeaweedFS volumes for a fresh clean slate
+dev-deps-reset:
+    docker compose down -v
+
 # Build production single binary and bootstrap CLI (pass `seed` or `all` to also build bin/seed)
-build *targets:
+build *targets: web-install
     bun run --cwd web build
     go build -o bin/server ./cmd/server
     go build -o bin/bootstrap-admin ./cmd/bootstrap-admin
@@ -43,12 +54,20 @@ build *targets:
         esac; \
     done
 
-# Populate local PostgreSQL 17 and SeaweedFS S3 with realistic institutional seed data (idempotent)
+# Option 1: Bootstrap a clean-slate system with only the initial ADMIN account
+bootstrap-admin:
+    go run ./cmd/bootstrap-admin
+
+# Option 2: Populate local PostgreSQL 17 and SeaweedFS S3 with full demo institutional seed data (idempotent)
 seed:
     go run ./cmd/seed
 
+# Install Chromium browser binary required for Playwright E2E suites
+e2e-install: web-install
+    bunx --cwd web playwright install chromium
+
 # Verify main launchpad JS bundle stays under the 150 KB gzipped hard ceiling
-bundle-audit:
+bundle-audit: web-install
     bun run --cwd web build
     python3 -c 'import gzip, pathlib, sys; p = sorted(pathlib.Path("web/dist/assets").glob("index-*.js"))[0]; sz = len(gzip.compress(p.read_bytes())); print(f"{p.name}: {sz / 1024:.2f} KiB gzipped"); sys.exit(0 if sz <= 150 * 1024 else 1)'
 

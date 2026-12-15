@@ -14,6 +14,7 @@ import (
 	"github.com/boobachad/elearning/internal/db"
 	"github.com/boobachad/elearning/internal/person"
 	"github.com/boobachad/elearning/migrations"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func main() {
@@ -68,11 +69,51 @@ func run() error {
 		return fmt.Errorf("run migrations: %w", err)
 	}
 
+	if err := ensureCleanSlate(ctx, pool); err != nil {
+		return err
+	}
+
 	admin, err := person.BootstrapAdminWithPassword(ctx, pool, name, email, *passwordFlag)
 	if err != nil {
 		return fmt.Errorf("bootstrap admin: %w", err)
 	}
 
 	logger.Info("bootstrapped initial admin", "person_id", admin.ID.String(), "email", admin.Email)
+	printBootstrapSummary(admin, *passwordFlag, cfg.Port)
 	return nil
+}
+
+func ensureCleanSlate(ctx context.Context, pool *pgxpool.Pool) error {
+	var existingCount int64
+	if err := pool.QueryRow(ctx, `
+		SELECT
+			(SELECT COUNT(*) FROM persons) +
+			(SELECT COUNT(*) FROM academic_hierarchy_levels) +
+			(SELECT COUNT(*) FROM academic_groups) +
+			(SELECT COUNT(*) FROM special_groups) +
+			(SELECT COUNT(*) FROM subjects) +
+			(SELECT COUNT(*) FROM teaching_sessions)
+	`).Scan(&existingCount); err != nil {
+		return fmt.Errorf("check clean slate database: %w", err)
+	}
+	if existingCount > 0 {
+		return fmt.Errorf(
+			"database is not a clean slate (%d existing record(s) detected); a fresh clean slate is needed ('just dev-deps-reset' or 'docker compose down -v && docker compose up -d --wait')",
+			existingCount,
+		)
+	}
+	return nil
+}
+
+func printBootstrapSummary(admin person.PersonSummary, password string, port int) {
+	pwDisplay := password
+	if strings.TrimSpace(pwDisplay) == "" {
+		pwDisplay = "(not set — Google SSO only; set BOOTSTRAP_ADMIN_PASSWORD in .env for password sign-in)"
+	}
+	fmt.Printf("\nClean-slate admin bootstrap complete:\n")
+	fmt.Printf("  Name:     %s\n", admin.Name)
+	fmt.Printf("  Email:    %s\n", admin.Email)
+	fmt.Printf("  Role:     ADMIN\n")
+	fmt.Printf("  Password: %s\n", pwDisplay)
+	fmt.Printf("  Sign in:  Use \"Sign in with password\" at http://127.0.0.1:%d/login\n", port)
 }

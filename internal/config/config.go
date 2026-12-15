@@ -28,11 +28,13 @@ type Config struct {
 	DatabaseURL         string
 	GoogleClientID      string
 	S3Endpoint          string
+	S3PublicEndpoint    string
 	S3Bucket            string
 	S3AccessKey         string
 	S3SecretKey         string
 	S3Region            string
 	S3UseSSL            bool
+	S3PublicUseSSL      bool
 	Port                int
 	SessionCookieSecure bool
 	SessionIdleTTL      time.Duration
@@ -48,9 +50,11 @@ func (c Config) LogValue() slog.Value {
 		slog.String("database_url", "[REDACTED]"),
 		slog.String("google_client_id", c.GoogleClientID),
 		slog.String("s3_endpoint", c.S3Endpoint),
+		slog.String("s3_public_endpoint", c.S3PublicEndpoint),
 		slog.String("s3_bucket", c.S3Bucket),
 		slog.String("s3_region", c.S3Region),
 		slog.Bool("s3_use_ssl", c.S3UseSSL),
+		slog.Bool("s3_public_use_ssl", c.S3PublicUseSSL),
 		slog.Int("port", c.Port),
 		slog.Bool("session_cookie_secure", c.SessionCookieSecure),
 		slog.Duration("session_idle_ttl", c.SessionIdleTTL),
@@ -96,6 +100,11 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("missing required environment variables: %s", strings.Join(missing, ", "))
 	}
 
+	cfg.S3PublicEndpoint = lookup("S3_PUBLIC_ENDPOINT")
+	if cfg.S3PublicEndpoint == "" {
+		cfg.S3PublicEndpoint = cfg.S3Endpoint
+	}
+
 	cfg.S3Region = lookup("S3_REGION")
 	if cfg.S3Region == "" {
 		cfg.S3Region = defaultS3Region
@@ -107,6 +116,11 @@ func Load() (Config, error) {
 	}
 
 	cfg.S3UseSSL, err = parseBoolOrDefault("S3_USE_SSL", lookup("S3_USE_SSL"), false)
+	if err != nil {
+		return Config{}, err
+	}
+
+	cfg.S3PublicUseSSL, err = parseBoolOrDefault("S3_PUBLIC_USE_SSL", lookup("S3_PUBLIC_USE_SSL"), cfg.S3UseSSL)
 	if err != nil {
 		return Config{}, err
 	}

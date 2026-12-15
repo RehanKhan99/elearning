@@ -32,6 +32,25 @@ services:
       timeout: 5s
       retries: 10
 
+  app:
+    build: .
+    profiles: ["app"]
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgres://elearn:elearn_dev_password@postgres:5432/elearn?sslmode=disable
+      S3_ENDPOINT: seaweedfs:8333
+      S3_PUBLIC_ENDPOINT: 127.0.0.1:${S3_API_PORT:-8333}
+    ports:
+      - "${PORT:-8080}:8080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      seaweedfs:
+        condition: service_healthy
+
 volumes:
   pgdata:
   seaweeddata:

@@ -133,6 +133,9 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
+	if _, _, _, err := lookupBootstrapAdminConfig(); err != nil {
+		return err
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -172,7 +175,7 @@ func run() error {
 		password:    seedPassword,
 	}
 
-	admin, err := ensureBootstrapAdmin(ctx, pool)
+	admin, adminPassword, err := ensureBootstrapAdmin(ctx, pool)
 	if err != nil {
 		return err
 	}
@@ -232,7 +235,7 @@ func run() error {
 		return err
 	}
 
-	printSummary(admin, seedPassword, len(people), len(groups), len(specialGroups), len(subjects))
+	printSummary(admin, adminPassword, seedPassword, cfg.Port, len(people), len(groups), len(specialGroups), len(subjects))
 	return nil
 }
 
@@ -250,10 +253,16 @@ func lookupBootstrapAdminConfig() (name, email, password string, err error) {
 		}
 		return fallback
 	}
-	return lookup("BOOTSTRAP_ADMIN_NAME", "Local Admin"),
-		lookup("BOOTSTRAP_ADMIN_EMAIL", "admin@elearning.local"),
-		lookup("BOOTSTRAP_ADMIN_PASSWORD", "elearn-local-admin-2026"),
-		nil
+	name = lookup("BOOTSTRAP_ADMIN_NAME", "Local Admin")
+	email = lookup("BOOTSTRAP_ADMIN_EMAIL", "admin@elearning.local")
+	password = lookup("BOOTSTRAP_ADMIN_PASSWORD", "")
+	if password == "" {
+		return "", "", "", errors.New("BOOTSTRAP_ADMIN_PASSWORD is required (copy .env.example to .env and set BOOTSTRAP_ADMIN_PASSWORD to at least 12 characters)")
+	}
+	if len(password) < 12 {
+		return "", "", "", errors.New("BOOTSTRAP_ADMIN_PASSWORD must be at least 12 characters")
+	}
+	return name, email, password, nil
 }
 
 func ensureSafeSeedTarget(ctx context.Context, pool *pgxpool.Pool, force bool) error {
@@ -265,37 +274,66 @@ func ensureSafeSeedTarget(ctx context.Context, pool *pgxpool.Pool, force bool) e
 		return err
 	}
 
-	var nonDemoCount int64
+	var nonDemoCount, adminCount, demoCount, instCount int64
 	if err := pool.QueryRow(
 		ctx,
-		`SELECT COUNT(*) FROM persons WHERE lower(email) <> lower($1) AND lower(email) NOT LIKE '%@demo.example.edu'`,
+		`SELECT
+			(SELECT COUNT(*) FROM persons WHERE lower(email) <> lower($1) AND lower(email) NOT LIKE '%@demo.example.edu'),
+			(SELECT COUNT(*) FROM persons WHERE lower(email) = lower($1)),
+			(SELECT COUNT(*) FROM persons WHERE lower(email) LIKE '%@demo.example.edu'),
+			(SELECT COUNT(*) FROM academic_hierarchy_levels) +
+			(SELECT COUNT(*) FROM academic_groups) +
+			(SELECT COUNT(*) FROM special_groups) +
+			(SELECT COUNT(*) FROM subjects) +
+			(SELECT COUNT(*) FROM teaching_sessions)`,
 		adminEmail,
-	).Scan(&nonDemoCount); err != nil {
+	).Scan(&nonDemoCount, &adminCount, &demoCount, &instCount); err != nil {
 		return fmt.Errorf("verify seed target database: %w", err)
 	}
 	if nonDemoCount > 0 {
-		return fmt.Errorf("refusing to seed database containing %d non-demo person record(s); pass --force to override", nonDemoCount)
+		return fmt.Errorf("refusing to seed database containing %d non-demo person record(s); a fresh clean slate is needed ('just dev-deps-reset' or 'docker compose down -v && docker compose up -d --wait'), or pass --force to override", nonDemoCount)
+	}
+	if demoCount == 0 && adminCount > 0 {
+		return fmt.Errorf("database already contains a bootstrapped admin account (%s) without full demo seed data; a fresh clean slate is needed ('just dev-deps-reset' or 'docker compose down -v && docker compose up -d --wait'), or pass --force to seed into this database", adminEmail)
+	}
+	if demoCount == 0 && instCount > 0 {
+		return fmt.Errorf("database already contains %d existing institutional record(s); a fresh clean slate is needed ('just dev-deps-reset' or 'docker compose down -v && docker compose up -d --wait'), or pass --force to override", instCount)
 	}
 	return nil
 }
 
-func ensureBootstrapAdmin(ctx context.Context, pool *pgxpool.Pool) (person.PersonSummary, error) {
+func ensureBootstrapAdmin(ctx context.Context, pool *pgxpool.Pool) (person.PersonSummary, string, error) {
 	name, email, password, err := lookupBootstrapAdminConfig()
 	if err != nil {
-		return person.PersonSummary{}, err
+		return person.PersonSummary{}, "", err
 	}
 
 	svc := person.NewService(pool, time.UTC)
 	existing, err := svc.ListPeople(ctx, email, "")
 	if err != nil {
-		return person.PersonSummary{}, fmt.Errorf("check bootstrap admin: %w", err)
+		return person.PersonSummary{}, "", fmt.Errorf("check bootstrap admin: %w", err)
 	}
 	for _, p := range existing {
 		if strings.EqualFold(p.Email, email) {
-			return p, nil
+			var storedHash *string
+			if hashErr := pool.QueryRow(ctx, `SELECT password_hash FROM persons WHERE id = $1`, p.ID).Scan(&storedHash); hashErr == nil {
+				matched := storedHash != nil
+				if matched {
+					ok, verifyErr := auth.VerifyPassword(password, *storedHash)
+					matched = verifyErr == nil && ok
+				}
+				if !matched {
+					fmt.Fprintf(os.Stderr, "WARNING: existing admin %s kept its previous password (differs from BOOTSTRAP_ADMIN_PASSWORD); reset to a fresh clean slate ('just dev-deps-reset') to apply the new password.\n", p.Email)
+				}
+			}
+			return p, password, nil
 		}
 	}
-	return person.BootstrapAdminWithPassword(ctx, pool, name, email, password)
+	created, err := person.BootstrapAdminWithPassword(ctx, pool, name, email, password)
+	if err != nil {
+		return person.PersonSummary{}, "", err
+	}
+	return created, password, nil
 }
 
 func (d *seedDeps) ensureHierarchy(ctx context.Context) error {
@@ -1655,14 +1693,15 @@ func pgUUID(id uuid.UUID) pgtype.UUID {
 	return pgtype.UUID{Bytes: id, Valid: true}
 }
 
-func printSummary(admin person.PersonSummary, seedPassword string, personCount, groupCount, specialGroupCount, subjectCount int) {
+func printSummary(admin person.PersonSummary, adminPassword, seedPassword string, port, personCount, groupCount, specialGroupCount, subjectCount int) {
 	fmt.Printf("Seed complete:\n")
 	fmt.Printf("  People:          %d (+ bootstrap admin %s)\n", personCount, admin.Email)
 	fmt.Printf("  Academic groups: %d\n", groupCount)
 	fmt.Printf("  Special groups:  %d\n", specialGroupCount)
 	fmt.Printf("  Subjects:        %d\n", subjectCount)
-	fmt.Printf("\nSample sign-in accounts (password for seeded accounts: %s):\n", seedPassword)
-	fmt.Printf("  ADMIN:            %s (use configured BOOTSTRAP_ADMIN_PASSWORD)\n", admin.Email)
+	fmt.Printf("\nSign in with password at http://127.0.0.1:%d/login:\n", port)
+	fmt.Printf("  ADMIN:            %s  (password: %s)\n", admin.Email, adminPassword)
+	fmt.Printf("\nSeeded role accounts (password: %s):\n", seedPassword)
 	fmt.Printf("  ADMIN+MANAGEMENT: kavita.deshmukh@demo.example.edu\n")
 	fmt.Printf("  MANAGEMENT:       rajesh.nair@demo.example.edu\n")
 	fmt.Printf("  FACULTY:          arjun.mehta@demo.example.edu\n")

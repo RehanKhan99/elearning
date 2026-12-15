@@ -36,6 +36,12 @@ func TestLoadSuccessWithDefaults(t *testing.T) {
 	if cfg.S3UseSSL {
 		t.Fatalf("expected S3UseSSL false by default")
 	}
+	if cfg.S3PublicEndpoint != cfg.S3Endpoint {
+		t.Fatalf("expected S3PublicEndpoint to default to %q, got %q", cfg.S3Endpoint, cfg.S3PublicEndpoint)
+	}
+	if cfg.S3PublicUseSSL != cfg.S3UseSSL {
+		t.Fatalf("expected S3PublicUseSSL to default to %v, got %v", cfg.S3UseSSL, cfg.S3PublicUseSSL)
+	}
 	if cfg.SessionCookieSecure {
 		t.Fatalf("expected SessionCookieSecure false by default")
 	}
@@ -163,5 +169,17 @@ func TestLoadRejectsInvalidTypedValues(t *testing.T) {
 	}
 	if cfg.InstitutionTimezone != "Asia/Kolkata" || cfg.InstitutionLocation == nil || cfg.InstitutionLocation.String() != "Asia/Kolkata" {
 		t.Fatalf("unexpected timezone config: tz=%q loc=%v", cfg.InstitutionTimezone, cfg.InstitutionLocation)
+	}
+
+	setRequiredEnv(t)
+	t.Setenv("S3_ENDPOINT", "seaweedfs:8333")
+	t.Setenv("S3_PUBLIC_ENDPOINT", "127.0.0.1:8333")
+	t.Setenv("S3_PUBLIC_USE_SSL", "true")
+	cfg, err = config.Load()
+	if err != nil {
+		t.Fatalf("expected valid S3_PUBLIC_ENDPOINT config, got %v", err)
+	}
+	if cfg.S3Endpoint != "seaweedfs:8333" || cfg.S3PublicEndpoint != "127.0.0.1:8333" || !cfg.S3PublicUseSSL {
+		t.Fatalf("unexpected S3 public config: %+v", cfg)
 	}
 }

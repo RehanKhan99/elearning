@@ -15,11 +15,15 @@ COPY internal/ ./internal/
 COPY migrations/ ./migrations/
 COPY web/embed.go ./web/embed.go
 COPY --from=web-builder /src/web/dist ./web/dist
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/elearn ./cmd/server
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/elearn ./cmd/server && \
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/bootstrap-admin ./cmd/bootstrap-admin && \
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/seed ./cmd/seed
 
 FROM gcr.io/distroless/static-debian12:nonroot
 WORKDIR /app
 COPY --from=go-builder /out/elearn /app/elearn
+COPY --from=go-builder /out/bootstrap-admin /app/bootstrap-admin
+COPY --from=go-builder /out/seed /app/seed
 USER nonroot:nonroot
 EXPOSE 8080
 ENTRYPOINT ["/app/elearn"]
